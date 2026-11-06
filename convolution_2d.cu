@@ -6,10 +6,43 @@
 #define THREADS_PER_BLOCK_Y 16 // Number of threads per block in Y
 #define HALF_KERNEL (KERNEL_SIZE / 2)  // Half size of the kernel
 
+//----------------------------
+//       CUDA KERNELS
+//----------------------------
+
 // CUDA Kernel to apply a naive 2D kernel to the image
 __global__ void convolve2d(int *d_input, int *d_output, int width, int height, int max_val, const float *d_kernel) {
 
-    // ...
+    // Define the thread index in the 2D grid
+    int g_x = blockIdx.x * blockDim.x + threadIdx.x;
+    int g_y = blockIdx.y * blockDim.y + threadIdx.y;    
+
+    // Check if the thread index is within the bounds of the image
+    if (g_x < width && g_y < height) {
+
+        // Initialize the result for the convolution
+        float result = 0.0f;
+
+        // Apply the convolution kernel
+        for (int ky = -HALF_KERNEL; ky <= HALF_KERNEL; ky++) {
+            for (int kx = -HALF_KERNEL; kx <= HALF_KERNEL; kx++) {
+                
+                // slice the input point based on the kernel position
+                int input_x = g_x + kx;
+                int input_y = g_y + ky;
+
+                // Check if the input coordinates are within the bounds of the image
+                if (input_x >= 0 && input_x < width && input_y >= 0 && input_y < height) {
+                    result += d_input[input_y * width + input_x] * d_kernel[(ky + HALF_KERNEL) * KERNEL_SIZE + (kx + HALF_KERNEL)];
+                }
+            }
+        }
+
+        // Clamp the result to the valid range [0, max_val] and save it to the output image
+        if (result < 0) result = 0;
+        if (result > max_val) result = max_val;
+        d_output[g_y * width + g_x] = (int)result;
+    }
 }
 
 // CUDA Kernel to apply a 2D kernel using shared memory (stencil pattern)
@@ -79,6 +112,11 @@ __global__ void convolve2d_sharedMemory(int *d_input, int *d_output, int width, 
 
 }
 
+// -----------------------------------------------------
+//        FUNCTIONS TO READ AND WRITE PGM FILES
+// -----------------------------------------------------
+
+
 // Function to read the PGM file (P2 format)
 int *read_pgm(const char *filename, int *width, int *height, int *max_val) {
     FILE *file = fopen(filename, "r");
@@ -143,6 +181,11 @@ void write_pgm(const char *filename, int *image, int width, int height, int max_
     fclose(file);  // Close the file
 }
 
+
+// -----------------------------------------------------
+//       MAIN FUNCTION
+// -----------------------------------------------------
+
 int main() {
     int width, height, max_val;
 
@@ -183,9 +226,26 @@ int main() {
     dim3 gridDim((width + blockDim.x - 1) / blockDim.x, 
                     (height + blockDim.y - 1) / blockDim.y);
 
+    // Create the cuda events for timing
+    cudaEvent_t start, stop;
+
+    // Start the timer
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+    cudaEventRecord(start);
+
     // Launch the CUDA kernel to apply the convolution
     convolve2d_sharedMemory <<< gridDim, blockDim >>>(d_input, d_output, width, height, max_val, d_kernel);
     
+    // Stop the timer
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    // Calculate the elapsed time in milliseconds
+    float shared_mem_comp_time = 0;
+    cudaEventElapsedTime(&shared_mem_comp_time, start, stop);
+    printf("Time for 2D convolution using shared memory: %f ms\n", shared_mem_comp_time);
+
     // Copy the output image back to the host
     cudaMemcpy(host_output, d_output, width * height * sizeof(int), cudaMemcpyDeviceToHost);
 
